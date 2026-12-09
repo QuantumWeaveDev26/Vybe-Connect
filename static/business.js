@@ -48,6 +48,22 @@ function pipelinePage(){
       return `<section class="sales-column"><header><h2>${esc(label)} ${badge(list.length,'gray')}</h2><p class="hint">${Object.entries(totals).map(([currency,amount_minor])=>esc(dealMoney({currency,amount_minor}))).join(' · ')}</p></header>${list.map(d=>{const next=nextTasks.get(d.id);return `<article class="deal-card"><h3>${esc(d.title)}</h3><p>${esc(crmContact(d.contact_id)?.name||'Contact unavailable')}</p><strong>${esc(dealMoney(d))}</strong>${d.closure_due?`<p class="hint">Closure due ${esc(new Date(d.closure_due*1000).toLocaleString())}${!d.closed_at&&d.closure_due<Date.now()/1000?badge('Overdue','amber'):''}</p>`:''}<p><strong>Owner</strong> ${esc(crmOwner(d.owner))}</p>${next?`<div class="deal-next"><strong>Next follow-up</strong><span>${esc(next.title)}</span><small>${esc(crmOwner(next.owner))} · ${next.due?esc(date(next.due)+' '+clock(next.due)):'No due date'}</small>${btn('Open task','crm-edit-task',`data-id="${esc(next.id)}"`,'small')}</div>`:''}<label class="hint" for="stage-${d.id}">Sales stage</label><select id="stage-${d.id}" data-deal-stage="${d.id}">${stageOptions.map(([v,l])=>`<option value="${v}" ${v===d.stage?'selected':''}>${esc(l)}</option>`).join('')}</select><div class="buttons">${btn('Activity','crm-deal-activity',`data-id="${d.id}"`,'small')}${btn('Edit','crm-edit-deal',`data-id="${d.id}"`,'small')}${btn('Chat','open-chat',`data-id="${d.contact_id}"`,'small')}${btn('Follow up','crm-deal-task',`data-id="${d.id}"`,'small')}</div></article>`}).join('')}</section>`
     }).join('')}</div>${deals.length?'':`<p class="pipeline-empty">${S.pipelineOverdue?'No overdue deals.':S.pipelineNeedsFollowUp?'Every open deal has a follow-up.':'No deals yet. Select New deal to get started.'}</p>`}`+taskSection();
 }
+function reminderCalendarPage(){
+  const current=new Date();
+  const month=S.reminderMonth||new Date(current.getFullYear(),current.getMonth(),1);
+  const end=new Date(month.getFullYear(),month.getMonth()+1,1);
+  const tasks=(S.data.tasks||[]).filter(task=>task.due*1000>=month.getTime()&&task.due*1000<end.getTime()).sort((a,b)=>a.due-b.due);
+  const days=new Map();
+  for(const task of tasks){
+    const day=new Date(task.due*1000).getDate();
+    if(!days.has(day))days.set(day,[]);
+    days.get(day).push(task);
+  }
+  const heading=new Intl.DateTimeFormat(undefined,{month:'long',year:'numeric'}).format(month);
+  const dayLabel=new Intl.DateTimeFormat(undefined,{weekday:'long',day:'numeric',month:'short'});
+  return pagehead('Reminder calendar','Follow-ups by due date.',btn('New follow-up','crm-new-task','','primary'))+
+    `<section class="card"><div class="cardhead"><h2>${esc(heading)}</h2><div class="buttons">${btn('Previous','crm-reminder-month','data-step="-1" aria-label="Previous month"','small')}${btn('Today','crm-reminder-month','data-step="0"','small')}${btn('Next','crm-reminder-month','data-step="1" aria-label="Next month"','small')}</div></div><div class="cardbody">${[...days].map(([day,list])=>`<section class="reminder-day"><h3>${esc(dayLabel.format(new Date(month.getFullYear(),month.getMonth(),day)))}</h3><ul class="today-list">${list.map(task=>`<li><div><strong>${esc(task.title)}</strong><small>${esc(clock(task.due))} · ${esc(crmOwner(task.owner))}</small></div>${badge(task.status==='done'?'Done':task.due*1000<current.getTime()?'Overdue':'Scheduled','gray')}${btn('Open task','crm-edit-task',`data-id="${esc(task.id)}" aria-label="Open task ${esc(task.title)}"`,'small')}</li>`).join('')}</ul></section>`).join('')||'<p>No follow-ups due this month.</p>'}</div></section>`;
+}
 function taskSection(){
   const tasks=[...(S.data.tasks||[])].sort((a,b)=>(a.status==='done')-(b.status==='done')||(a.due||Infinity)-(b.due||Infinity));
   return `<section class="card"><div class="cardhead"><h2>Follow-up tasks</h2>${btn('+ Add task','crm-new-task','','small')}</div><div class="tablewrap"><table><thead><tr><th>Task</th><th>Contact</th><th>Owner</th><th>Due</th><th>Status</th><th>Actions</th></tr></thead><tbody>${tasks.map(t=>`<tr><td><strong>${esc(t.title)}</strong>${t.deal_id?`<p class="hint">${esc((S.data.deals||[]).find(d=>d.id===t.deal_id)?.title||'Linked deal')}</p>`:''}</td><td>${esc(crmContact(t.contact_id)?.name||'—')}</td><td>${esc(crmOwner(t.owner))}</td><td>${t.due?esc(new Date(t.due*1000).toLocaleString()):'Unscheduled'}</td><td>${badge(t.status==='done'?'Done':t.due&&t.due<Date.now()/1000?'Overdue':'Open',t.status!=='done'&&t.due&&t.due<Date.now()/1000?'amber':'gray')}</td><td>${btn(t.status==='done'?'Reopen':'Complete','crm-complete-task',`data-id="${t.id}"`,'small')}${btn('Edit','crm-edit-task',`data-id="${t.id}"`,'small')}</td></tr>`).join('')||'<tr><td colspan="6" class="muted">No follow-up tasks. Create one from a deal or customer conversation.</td></tr>'}</tbody></table></div><div class="cardbody"><p class="hint">Tasks are local team reminders. They do not send WhatsApp messages or notifications automatically.</p></div></section>`;
@@ -117,6 +133,14 @@ async function businessAction(action,el){
   if(action==='crm-new-deal')return crmDealForm();
   if(action==='crm-contact-deal')return crmDealForm({contact_id:id});
   if(action==='crm-edit-deal')return crmDealForm(S.data.deals.find(d=>d.id===id));
+  if(action==='crm-reminder-month'){
+    const step=Number(el.dataset.step);
+    const base=step?(S.reminderMonth||new Date()):new Date();
+    S.reminderMonth=new Date(base.getFullYear(),base.getMonth()+step,1);
+    render();
+    document.querySelector(`[data-do="crm-reminder-month"][data-step="${step}"]`)?.focus();
+    return;
+  }
   if(action==='crm-new-task')return crmTaskForm();
   if(action==='crm-contact-task')return crmTaskForm({contact_id:id});
   if(action==='crm-edit-task')return crmTaskForm(S.data.tasks.find(t=>t.id===id));
