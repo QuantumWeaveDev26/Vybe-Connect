@@ -23,13 +23,14 @@ settingsPage=function(){
  if(WA_SIGNUP&&WA_SIGNUP.scope!==scope)clearWhatsAppSignup();
  if(WA_NOTICE&&WA_NOTICE.scope!==scope)WA_NOTICE=null;
  if(admin&&c.signup_available&&!S.review&&!WA_SIGNUP&&!WA_NOTICE)void prepareWhatsAppSignup(scope);
- const label=WA_SIGNUP?.preparing?'Preparing WhatsApp...':WA_NOTICE?'Try again':['expired','needs_reconnect'].includes(c.status)?'Reconnect WhatsApp':c.status==='connected'?'Reconnect':'Connect WhatsApp';
+ const label=WA_SIGNUP?.opened?'Waiting for Meta…':WA_SIGNUP?.preparing?'Preparing WhatsApp...':WA_NOTICE?(WA_SIGNUP?.ready?'Try again':'Retry setup'):['expired','needs_reconnect'].includes(c.status)?'Reconnect WhatsApp':c.status==='connected'?'Reconnect':'Connect WhatsApp';
  const status=c.status==='connected'?'Connected':['expired','needs_reconnect'].includes(c.status)?'Reconnect required':'Not connected';
  const providerCheck=(S.data.provider_checks||[]).find(check=>check.provider==='meta'&&check.current);
  let nextStep;
  if(!admin)nextStep='Ask a workspace admin to manage WhatsApp.';
  else if(WA_SIGNUP?.opened)nextStep='Finish authorization in the Meta window.';
- else if(WA_NOTICE)nextStep='Retry the connection from this page.';
+ else if(WA_SIGNUP?.preparing)nextStep='Wait while VYBE prepares Meta sign-in.';
+ else if(WA_NOTICE)nextStep=WA_SIGNUP?.ready?'Open Meta again to finish connecting.':'Retry loading WhatsApp setup.';
  else if(!S.data.meta?.configured)nextStep=c.signup_available?'Select your business and number in Meta. VYBE saves the connection.':'Contact VYBE support to enable setup.';
  else if(!S.data.meta.live)nextStep='Sending is paused. Enable it when ready.';
  else if(providerCheck?.outcome==='passed')nextStep='Meta access verified. Check recent inbox activity below.';
