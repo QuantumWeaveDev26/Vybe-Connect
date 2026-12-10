@@ -5,13 +5,64 @@ const CRM_CURRENCIES=['INR','USD','EUR','GBP','AED','SGD','AUD','CAD'];
 const crmContact=id=>(S.data.contacts||[]).find(c=>c.id===id);
 const crmOwner=id=>(S.data.members||[]).find(m=>m.id===id)?.name||'Unassigned';
 function dealMoney(deal){return new Intl.NumberFormat(undefined,{style:'currency',currency:deal.currency}).format(deal.amount_minor/100)}
+function todayPage(){
+  const {contacts=[],messages=[],tasks=[]}=S.data;
+  const lastMessage=new Map();
+  for(const message of messages){
+    if(!['in','out'].includes(message.direction)||['draft','failed','unknown','simulated'].includes(message.status))continue;
+    if(!lastMessage.has(message.contact)||message.ts>=lastMessage.get(message.contact).ts)lastMessage.set(message.contact,message);
+  }
+  const active=contacts.filter(contact=>contact.status!=='solved'&&lastMessage.has(contact.id));
+  const oldestFirst=(a,b)=>lastMessage.get(a.id).ts-lastMessage.get(b.id).ts;
+  const unassigned=active.filter(contact=>!contact.assignee).sort(oldestFirst);
+  const awaiting=active.filter(contact=>lastMessage.get(contact.id).direction==='in').sort(oldestFirst);
+  const overdue=tasks.filter(task=>task.status!=='done'&&task.due>0&&task.due<=Date.now()/1000).sort((a,b)=>a.due-b.due);
+  const contactRow=contact=>`<li><div><strong>${esc(contact.name)}</strong><small>${esc(contact.channel==='website'?'Website chat':'WhatsApp')} · ${esc(date(lastMessage.get(contact.id).ts))}</small></div>${btn('Open chat','open-chat',`data-id="${esc(contact.id)}" aria-label="Open chat with ${esc(contact.name)}"`,'small')}</li>`;
+  const taskRow=task=>`<li><div><strong>${esc(task.title)}</strong><small>${esc(crmContact(task.contact_id)?.name||'No linked contact')} · Due ${esc(date(task.due))}</small></div>${btn('Open task','crm-edit-task',`data-id="${esc(task.id)}" aria-label="Open task ${esc(task.title)}"`,'small')}</li>`;
+  const section=(title,items,row,emptyText)=>`<section class="card"><div class="cardhead"><h2>${title}</h2>${badge(items.length,'gray')}</div><div class="cardbody">${items.length?`<ul class="today-list">${items.map(row).join('')}</ul>`:`<p class="hint">${emptyText}</p>`}</div></section>`;
+  return pagehead('Today','', '<a class="button" href="#inbox">Open inbox</a>')+`<div class="today-grid">${section('Unassigned conversations',unassigned,contactRow,'No unassigned conversations.')}${section('Waiting for a reply',awaiting,contactRow,'No conversations waiting for a reply.')}${section('Overdue follow-ups',overdue,taskRow,'No overdue follow-ups.')}</div>`;
+}
 function pipelinePage(){
-  const deals=(S.data.deals||[]).filter(deal=>!S.pipelineOverdue||(deal.closure_due&&deal.closure_due<Date.now()/1000&&!['won','lost'].includes(deal.stage)));
-  return pagehead('Sales pipeline','Track and follow up on deals.',(S.data.context.role==='admin'?btn('Pipeline settings','crm-pipeline-settings'):'')+btn(S.pipelineOverdue?'Show all deals':'Overdue deals','crm-overdue')+btn('+ Follow-up task','crm-new-task')+btn('+ New deal','crm-new-deal','','primary'))+
-    `<details class="pipeline-about"><summary>About deal values</summary><p>Deal values are estimates entered by your team. Won deals are not verified payments or attributed campaign revenue.</p></details><div class="sales-board ${deals.length?'':'sales-board-empty'}">${salesStageOptions().map(([stage,label])=>{
+  const stamp=Date.now()/1000;
+  const allDeals=S.data.deals||[];
+  const openDeals=allDeals.filter(deal=>!deal.closed_at&&!['won','lost'].includes(deal.stage));
+  const overdue=openDeals.filter(deal=>deal.closure_due>0&&deal.closure_due<=stamp);
+  const nextTasks=new Map();
+  for(const task of S.data.tasks||[]){
+    if(!task.deal_id||task.status==='done')continue;
+    const next=nextTasks.get(task.deal_id);
+    if(!next||(task.due||Infinity)<(next.due||Infinity))nextTasks.set(task.deal_id,task);
+  }
+  const needsFollowUp=openDeals.filter(deal=>!nextTasks.has(deal.id));
+  const deals=S.pipelineOverdue?overdue:S.pipelineNeedsFollowUp?needsFollowUp:allDeals;
+  const stageOptions=salesStageOptions();
+  const summary=`<nav class="pipeline-focus" aria-label="Deal views">
+    ${btn('All deals ('+allDeals.length+')','crm-show-all',`aria-pressed="${!S.pipelineOverdue&&!S.pipelineNeedsFollowUp}"`,'small')}
+    ${btn('Overdue ('+overdue.length+')','crm-overdue',`aria-pressed="${Boolean(S.pipelineOverdue)}"`,'small')}
+    ${btn('No follow-up ('+needsFollowUp.length+')','crm-needs-follow-up',`aria-pressed="${Boolean(S.pipelineNeedsFollowUp)}"`,'small')}
+    <a class="button small" href="#today">Today queue</a>
+  </nav>`;
+  return pagehead('Sales pipeline','',(S.data.context.role==='admin'?btn('Pipeline settings','crm-pipeline-settings'):'')+btn('+ Follow-up task','crm-new-task')+btn('+ New deal','crm-new-deal','','primary'))+
+    summary+`<details class="pipeline-about"><summary>About deal values</summary><p>Deal values are estimates entered by your team. Won deals are not verified payments or attributed campaign revenue.</p></details><div class="sales-board ${deals.length?'':'sales-board-empty'}">${stageOptions.map(([stage,label])=>{
       const list=deals.filter(d=>d.stage===stage),totals={};for(const d of list)totals[d.currency]=(totals[d.currency]||0)+d.amount_minor;
-      return `<section class="sales-column"><header><h2>${esc(label)} ${badge(list.length,'gray')}</h2><p class="hint">${Object.entries(totals).map(([currency,amount_minor])=>esc(dealMoney({currency,amount_minor}))).join(' · ')}</p></header>${list.map(d=>`<article class="deal-card"><h3>${esc(d.title)}</h3><p>${esc(crmContact(d.contact_id)?.name||'Contact unavailable')}</p><strong>${esc(dealMoney(d))}</strong>${d.closure_due?`<p class="hint">Closure due ${esc(new Date(d.closure_due*1000).toLocaleString())}${!d.closed_at&&d.closure_due<Date.now()/1000?badge('Overdue','amber'):''}</p>`:''}<p class="hint">${esc(crmOwner(d.owner))}</p><label class="hint" for="stage-${d.id}">Sales stage</label><select id="stage-${d.id}" data-deal-stage="${d.id}">${salesStageOptions().map(([v,l])=>`<option value="${v}" ${v===d.stage?'selected':''}>${esc(l)}</option>`).join('')}</select><div class="buttons">${btn('Activity','crm-deal-activity',`data-id="${d.id}"`,'small')}${btn('Edit','crm-edit-deal',`data-id="${d.id}"`,'small')}${btn('Chat','open-chat',`data-id="${d.contact_id}"`,'small')}${btn('Follow up','crm-deal-task',`data-id="${d.id}"`,'small')}</div></article>`).join('')}</section>`
-    }).join('')}</div>${deals.length?'':`<p class="pipeline-empty">${S.pipelineOverdue?'No overdue deals.':'No deals yet. Select New deal to get started.'}</p>`}`+taskSection();
+      return `<section class="sales-column"><header><h2>${esc(label)} ${badge(list.length,'gray')}</h2><p class="hint">${Object.entries(totals).map(([currency,amount_minor])=>esc(dealMoney({currency,amount_minor}))).join(' · ')}</p></header>${list.map(d=>{const next=nextTasks.get(d.id);return `<article class="deal-card"><h3>${esc(d.title)}</h3><p>${esc(crmContact(d.contact_id)?.name||'Contact unavailable')}</p><strong>${esc(dealMoney(d))}</strong>${d.closure_due?`<p class="hint">Closure due ${esc(new Date(d.closure_due*1000).toLocaleString())}${!d.closed_at&&d.closure_due<Date.now()/1000?badge('Overdue','amber'):''}</p>`:''}<p><strong>Owner</strong> ${esc(crmOwner(d.owner))}</p>${next?`<div class="deal-next"><strong>Next follow-up</strong><span>${esc(next.title)}</span><small>${esc(crmOwner(next.owner))} · ${next.due?esc(date(next.due)+' '+clock(next.due)):'No due date'}</small>${btn('Open task','crm-edit-task',`data-id="${esc(next.id)}"`,'small')}</div>`:''}<label class="hint" for="stage-${d.id}">Sales stage</label><select id="stage-${d.id}" data-deal-stage="${d.id}">${stageOptions.map(([v,l])=>`<option value="${v}" ${v===d.stage?'selected':''}>${esc(l)}</option>`).join('')}</select><div class="buttons">${btn('Activity','crm-deal-activity',`data-id="${d.id}"`,'small')}${btn('Edit','crm-edit-deal',`data-id="${d.id}"`,'small')}${btn('Chat','open-chat',`data-id="${d.contact_id}"`,'small')}${btn('Follow up','crm-deal-task',`data-id="${d.id}"`,'small')}</div></article>`}).join('')}</section>`
+    }).join('')}</div>${deals.length?'':`<p class="pipeline-empty">${S.pipelineOverdue?'No overdue deals.':S.pipelineNeedsFollowUp?'Every open deal has a follow-up.':'No deals yet. Select New deal to get started.'}</p>`}`+taskSection();
+}
+function reminderCalendarPage(){
+  const current=new Date();
+  const month=S.reminderMonth||new Date(current.getFullYear(),current.getMonth(),1);
+  const end=new Date(month.getFullYear(),month.getMonth()+1,1);
+  const tasks=(S.data.tasks||[]).filter(task=>task.due*1000>=month.getTime()&&task.due*1000<end.getTime()).sort((a,b)=>a.due-b.due);
+  const days=new Map();
+  for(const task of tasks){
+    const day=new Date(task.due*1000).getDate();
+    if(!days.has(day))days.set(day,[]);
+    days.get(day).push(task);
+  }
+  const heading=new Intl.DateTimeFormat(undefined,{month:'long',year:'numeric'}).format(month);
+  const dayLabel=new Intl.DateTimeFormat(undefined,{weekday:'long',day:'numeric',month:'short'});
+  return pagehead('Reminder calendar','Follow-ups by due date.',btn('New follow-up','crm-new-task','','primary'))+
+    `<section class="card"><div class="cardhead"><h2>${esc(heading)}</h2><div class="buttons">${btn('Previous','crm-reminder-month','data-step="-1" aria-label="Previous month"','small')}${btn('Today','crm-reminder-month','data-step="0"','small')}${btn('Next','crm-reminder-month','data-step="1" aria-label="Next month"','small')}</div></div><div class="cardbody">${[...days].map(([day,list])=>`<section class="reminder-day"><h3>${esc(dayLabel.format(new Date(month.getFullYear(),month.getMonth(),day)))}</h3><ul class="today-list">${list.map(task=>`<li><div><strong>${esc(task.title)}</strong><small>${esc(clock(task.due))} · ${esc(crmOwner(task.owner))}</small></div>${badge(task.status==='done'?'Done':task.due*1000<current.getTime()?'Overdue':'Scheduled','gray')}${btn('Open task','crm-edit-task',`data-id="${esc(task.id)}" aria-label="Open task ${esc(task.title)}"`,'small')}</li>`).join('')}</ul></section>`).join('')||'<p>No follow-ups due this month.</p>'}</div></section>`;
 }
 function taskSection(){
   const tasks=[...(S.data.tasks||[])].sort((a,b)=>(a.status==='done')-(b.status==='done')||(a.due||Infinity)-(b.due||Infinity));
@@ -36,7 +87,13 @@ function crmTaskForm(task={}){
 async function businessAction(action,el){
   const id=el.dataset.id;
   if(action==='crm-pipeline-settings')return pipelineSettingsForm();
-  if(action==='crm-overdue'){S.pipelineOverdue=!S.pipelineOverdue;return render()}
+  if(['crm-show-all','crm-overdue','crm-needs-follow-up'].includes(action)){
+    S.pipelineOverdue=action==='crm-overdue';
+    S.pipelineNeedsFollowUp=action==='crm-needs-follow-up';
+    render();
+    document.querySelector(`[data-do="${action}"]`)?.focus();
+    return;
+  }
   if(action==='crm-deal-activity')return showModal('Deal activity',pipelineActivity(id),()=>$('#modal').close(),'Close');
   if(action==='review-open'){$('#workspace-ai')?.remove();location.hash='findings';return}
   if(action==='review-run'){
@@ -76,6 +133,14 @@ async function businessAction(action,el){
   if(action==='crm-new-deal')return crmDealForm();
   if(action==='crm-contact-deal')return crmDealForm({contact_id:id});
   if(action==='crm-edit-deal')return crmDealForm(S.data.deals.find(d=>d.id===id));
+  if(action==='crm-reminder-month'){
+    const step=Number(el.dataset.step);
+    const base=step?(S.reminderMonth||new Date()):new Date();
+    S.reminderMonth=new Date(base.getFullYear(),base.getMonth()+step,1);
+    render();
+    document.querySelector(`[data-do="crm-reminder-month"][data-step="${step}"]`)?.focus();
+    return;
+  }
   if(action==='crm-new-task')return crmTaskForm();
   if(action==='crm-contact-task')return crmTaskForm({contact_id:id});
   if(action==='crm-edit-task')return crmTaskForm(S.data.tasks.find(t=>t.id===id));
@@ -125,7 +190,7 @@ function findingsPage(){
   const selected=S.findingAgent?.workspace===S.workspace&&agents.some(a=>a.id===S.findingAgent.id)?S.findingAgent.id:'';
   const guidance=!configured?aiSetupGuidance(status):!agents.length?'Set up an agent in the catalog to run an analysis.':'Analysis creates findings for review. An admin approves proposed changes.';
   const needsPlan=status.platform_managed&&!status.allowance?.active&&!status.allowance?.internal_use&&!status.provider_pause;
-  return pagehead('AI findings & review','Inspect agent proposals before applying changes to customer records.',btn('Agent catalog','ai-agents-open','','small'))+
+  return pagehead('AI findings & review','Review agent proposals before applying them.',btn('Agent catalog','ai-agents-open','','small'))+
     `<section class="card"><div class="cardhead"><h2>Run an analysis</h2>${badge(aiRuntimeLabel(),configured?'':'gray')}</div><div class="cardbody"><div class="review-run-controls"><label for="review-agent">Saved agent</label><select id="review-agent" ${S.analysisBusy||!agents.length?'disabled':''}><option value="">Choose an agent</option>${agents.map(a=>`<option value="${esc(a.id)}" ${selected===a.id?'selected':''}>${esc(a.name)}</option>`).join('')}</select>${btn(S.analysisBusy?'Analyzing…':'Analyze now','review-run',!configured||S.analysisBusy||S.review||!selected?'disabled':'','primary')}</div><p class="hint">${esc(guidance)}${needsPlan?' Switch to your team workspace if you already have access there.':''}</p>${analysisError?`<p class="notice warn" role="alert" id="analysis-run-feedback" tabindex="-1">${esc(analysisError)}</p>`:''}${needsPlan&&admin?'<a href="#services" class="button small">Review subscription</a>':''}</div></section><div class="finding-filters"><label for="finding-run-history">Run history<select id="finding-run-history"><option value="">All runs</option>${runs.map(run=>`<option value="${esc(run.id)}" ${selectedRun?.id===run.id?'selected':''}>${esc(run.agent_name)} · ${date(run.created)} ${clock(run.created)} · ${esc(run.status)}</option>`).join('')}</select></label><label for="finding-status">Finding status<select id="finding-status">${Object.entries({pending:'Pending',applied:'Applied',dismissed:'Dismissed',acknowledged:'Acknowledged',all:'All statuses'}).map(([value,label])=>`<option value="${value}" ${filter===value?'selected':''}>${label}</option>`).join('')}</select></label></div>${selectedRun?analysisRunResult(selectedRun,status):''}${proposals.length?`<section class="finding-group"><h2>Proposed actions <span>${proposals.length}</span></h2>${proposals.some(f=>f.status==='pending')?'<p class="hint">Review within 24 hours. If the conversation changes, run a fresh analysis.</p>':''}${proposals.map(f=>findingReviewCard(f,admin,messages)).join('')}</section>`:''}${observations.length?`<details class="finding-group finding-observations" ${(S.findingObservationsOpen??(Boolean(selectedRun)||!proposals.length))?'open':''}><summary><span>Observations</span><span class="badge gray">${observations.length}</span></summary><div class="finding-observation-list">${observations.map(f=>findingReviewCard(f,admin,messages)).join('')}</div></details>`:''}${findings.length?'':empty('No findings in this view',agents.length?'Choose another run or status, or analyze a saved agent.':'Set up an agent from the catalog to begin.')}`;
 }
 document.addEventListener('change',async e=>{
